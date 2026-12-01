@@ -287,7 +287,7 @@ const SEL_DIVIDEND = '0x6124e4e7';
 const SEL_SYMBOL = '0x95d89b41';
 const PROOFS = 8;
 const CG_IMG = 'https://coin-images.coingecko.com/coins/images/';
-const MAJOR_ICON = {BTC:CG_IMG+'1/large/bitcoin.png', BTCB:CG_IMG+'1/large/bitcoin.png', WBTC:CG_IMG+'1/large/bitcoin.png',
+const MAJOR_ICON = {KNTQ:CG_IMG+'70252/large/kntq.png', MONTRA:'https://api.montramarkets.xyz/metadata/43e7a49c-c227-4fed-a5a9-d598ffc83073/image', HYPE:CG_IMG+'50882/large/hyperliquid.jpg', WHYPE:CG_IMG+'50882/large/hyperliquid.jpg', BTC:CG_IMG+'1/large/bitcoin.png', BTCB:CG_IMG+'1/large/bitcoin.png', WBTC:CG_IMG+'1/large/bitcoin.png',
   ETH:CG_IMG+'279/large/ethereum.png', WETH:CG_IMG+'279/large/ethereum.png', BNB:CG_IMG+'825/large/bnb-icon2_2x.png', WBNB:CG_IMG+'825/large/bnb-icon2_2x.png',
   SOL:CG_IMG+'4128/large/solana.png', WSOL:CG_IMG+'4128/large/solana.png', USDT:CG_IMG+'325/large/Tether.png', USDC:CG_IMG+'6319/large/usdc.png'};
 
@@ -943,6 +943,82 @@ async function scanEvm(chain, A, key, relayReady){
   return first;
 }
 
+// Elysium: Montra coins pay holders in their quote asset (HYPE, KNTQ, MONTRA...). Montra's own API knows every payout per wallet,
+// so one call gives the whole picture; amounts are totals per coin (keepers push them in hundreds of small drops), so no per-payout dates.
+let MONTRA_META = {}, MONTRA_HOLDS = [];
+// hold receipts for Montra coins: every payout with its time, read in the browser straight from Elysium (Montra's RPC and API allow any origin).
+// The coin's RewardsPushed / RewardsClaimed logs are filtered by the indexed holder, so only this wallet's payouts come back.
+const M_API='https://api.montramarkets.xyz', M_RPC='https://rpc.montramarkets.xyz';
+const M_PUSHED='0xe37cabbe38997e8f90d23ccbace6fec52e7ecca7bd1b5a1e82cd02b32eaa16e3', M_CLAIMED='0xfc30cddea38e2bf4d6ea7d3f9ed3b6ad7f176419f4963bd81318067a4aee73fe';
+async function mOne(method, params){ let err='';
+  for (let a=0;a<12;a++){ try{ const r=await fetch(M_RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}); const j=await r.json();
+    if (!j.error) return j.result; err=j.error.message||''; const m=/retry in (\d+)/.exec(err); await sleep(m?+m[1]*1000+300:800*(a+1)); }catch(e){ err=e.message; await sleep(1000); } }
+  throw new Error('Elysium RPC: '+err); }
+const mRpc = calls => Promise.all(calls.map(c=>mOne(c[0],c[1])));
+const mHex=n=>'0x'+Math.max(0,Math.floor(n)).toString(16);
+async function montraHold(w, t){
+  const [tok, trades, pos] = await Promise.all([fetchJson(`${M_API}/api/tokens/${t}`), fetchJson(`${M_API}/api/wallets/${w}/trades`), fetchJson(`${M_API}/api/tokens/${t}/position/${w}`)]);
+  if (!tok) return null;
+  const quote=tok.quote||{}, dec=+(quote.decimals??18);
+  // fast path: Alchemy's transfer history, payouts are the coin contract sending the quote asset to the wallet, with exact times
+  try{ const out=[]; let pk;
+    do{ const p={fromBlock:'0x0',toBlock:'latest',fromAddress:t,toAddress:w,category:quote.native?['internal','external']:['erc20'],withMetadata:true,excludeZeroValue:true,maxCount:'0x3e8'}; if (pk) p.pageKey=pk;
+      const r=await rpc('/api/alchemy/elysium-mainnet','alchemy_getAssetTransfers',[p]); for (const x of r.transfers||[]) out.push(x); pk=r.pageKey; } while (pk && out.length<20000);
+    const qa=String(quote.address||'').toLowerCase(), mine=out.filter(x=>quote.native ? x.category!=='erc20' : String(x.rawContract?.address||'').toLowerCase()===qa);
+    if (mine.length){ const hours={}; let amt=0, first=Infinity, last=0;
+      for (const x of mine){ const v=+x.value||0, ts=Date.parse(x.metadata.blockTimestamp)/1000; amt+=v; first=Math.min(first,ts); last=Math.max(last,ts); const h=Math.floor(ts/3600)*3600; hours[h]=(hours[h]||0)+v; }
+      return mHoldOut(tok, quote, trades, pos, t, mine.length, amt, first, last, hours); }
+  }catch(e){}
+  const [latest]=await mRpc([['eth_getBlockByNumber',['latest',false]]]); const nL=parseInt(latest.number,16), tL=parseInt(latest.timestamp,16);
+  const [probe]=await mRpc([['eth_getBlockByNumber',[mHex(Math.max(1,nL-2000000)),false]]]);
+  const rate=(nL-parseInt(probe.number,16))/Math.max(1,tL-parseInt(probe.timestamp,16));
+  const launch=tok.launchedAt?Math.floor(+tok.launchedAt/1000):tL-30*86400, CH=100000;
+  const from=Math.max(0, Math.floor(nL-(tL-launch)*rate*1.15)-CH), ranges=[]; for (let b=from;b<=nL;b+=CH) ranges.push([b,Math.min(nL,b+CH-1)]);
+  const holder='0x'+w.slice(2).padStart(64,'0'), logs=[];
+  await pool(ranges, 2, async ([a,b])=>{ const r=await mOne('eth_getLogs',[{fromBlock:mHex(a),toBlock:mHex(b),address:t,topics:[[M_PUSHED,M_CLAIMED],holder]}]); for (const l of r||[]) logs.push(l); });
+  if (!logs.length) return null;
+  const bl=logs.map(l=>parseInt(l.blockNumber,16)), lo=Math.min(...bl), hi=Math.max(...bl);
+  const an=[...new Set([lo,hi,...Array.from({length:10},(_,i)=>Math.round(lo+(hi-lo)*(i+1)/11))])].sort((a,b)=>a-b);
+  const A=(await mRpc(an.map(n=>['eth_getBlockByNumber',[mHex(n),false]]))).map(b=>[parseInt(b.number,16),parseInt(b.timestamp,16)]);
+  const timeOf=n=>{ let i=0; while (i<A.length-2 && A[i+1][0]<n) i++; const [n0,t0]=A[i], [n1,t1]=A[i+1]||A[i]; return n1===n0?t0:t0+(n-n0)*(t1-t0)/(n1-n0); };
+  const hours={}; let amt=0, first=Infinity, last=0;
+  for (const l of logs){ const v=Number(BigInt('0x'+((l.data||'0x').slice(2,66)||'0')))/10**dec, ts=timeOf(parseInt(l.blockNumber,16));
+    amt+=v; first=Math.min(first,ts); last=Math.max(last,ts); const h=Math.floor(ts/3600)*3600; hours[h]=(hours[h]||0)+v; }
+  return mHoldOut(tok, quote, trades, pos, t, logs.length, amt, first, last, hours);
+}
+function mHoldOut(tok, quote, trades, pos, t, n, amt, first, last, hours){
+  const launch=tok.launchedAt?Math.floor(+tok.launchedAt/1000):first-86400;
+  const mine=(Array.isArray(trades)?trades:trades?.trades||[]).filter(x=>String(x.token||x.address||'').toLowerCase()===t);
+  const buys=mine.filter(x=>x.isBuy).map(x=>+x.t/1000), sells=mine.filter(x=>!x.isBuy).map(x=>+x.t/1000);
+  let bal=null; try{ if (pos?.balance!=null) bal=BigInt(pos.balance); }catch(e){}
+  const holding = bal!=null ? bal>0n : (Date.now()/1000-last<3*3600);
+  const s=Math.max(launch, Math.min(first-3600, buys.length?Math.min(...buys):Infinity)), e=holding?null:Math.max(last, sells.length?Math.max(...sells):0);
+  return {coin:t, coinSym:tok.symbol, coinIcon:tok.imageUrl||null, sym:quote.symbol, price:quote.usd!=null?+quote.usd:null, s:Math.floor(s), e:e&&Math.floor(e), holding, n, amt,
+    ps:Object.entries(hours).map(([h,d])=>({t:+h+1800,d})).sort((a,b)=>a.t-b.t)};
+}
+function montraHolds(w, rows){
+  const top=rows.map(r=>({r, usd:(r.usd||0)*Number(BigInt(r.raw))/10**r.dec})).filter(x=>x.usd>=0.5).sort((a,b)=>b.usd-a.usd).slice(0,6);
+  const W=w.toLowerCase();
+  pool(top, 2, async ({r})=>{ let h=null; try{ h=await montraHold(W, r.token); }catch(e){} if (!h || !h.n || h.price==null) return;
+    const now=Date.now()/1000, usd=h.amt*h.price, dur=(h.e||now)-h.s;
+    MONTRA_HOLDS.push({mint:h.coin, evm:true, coinSym:h.coinSym||r.sym, sym:h.sym||r.qsym, s:h.s, e:h.e, dur, holding:h.holding, start:true, ps:h.ps, n:h.n, amt:h.amt, usd, perH:dur>0?usd/(dur/3600):0, trade:null, coinIcon:h.coinIcon||null});
+    HOLD_LIST=null; try{ renderCoinPick(); }catch(e){}
+  });
+}
+async function scanMontra(w){
+  const j = await fetchJson('/api/montra/'+w.toLowerCase());
+  if (!j || j.error) throw new Error(j?.error||'Montra is not answering right now');
+  const payouts=[], waiting=[];
+  for (const r of j.rows||[]){
+    const asset=r.quote, sym=r.qsym||'?';
+    MONTRA_META[asset] = {price:r.usd, sym, src:'Montra', icon:MAJOR_ICON[sym.toUpperCase()]};
+    payouts.push({chain:'elysium', platform:'Montra', asset, sym, raw:BigInt(r.raw), dec:r.dec, t:0, sig:'montra:'+r.token, link:'https://montramarkets.xyz/', coin:r.token, coinSym:r.sym, n:Math.max(1,(r.pushes||0)+(r.claims||0))});
+    if (r.unclaimed) waiting.push({asset, sym, raw:BigInt(r.unclaimed), dec:r.dec, coinSym:r.sym});
+  }
+  montraHolds(w, j.rows||[]);
+  return {payouts, suspects:[], transfers:0, chain:'elysium', waiting};
+}
+
 async function evmMeta(chain, addrs){
   const C = EVM_CHAINS[chain], info = {};
   const nat = addrs.filter(x=>x.startsWith('native:')), tok = addrs.filter(x=>!x.startsWith('native:'));
@@ -957,8 +1033,8 @@ async function evmMeta(chain, addrs){
       if (!info[m] || liq>info[m].liq) info[m]={price:+p.priceUsd, sym:p.baseToken.symbol, icon:p.info?.imageUrl, liq, src:'DexScreener'};
     }
   }
-  const CG_PLAT={bnb:'binance-smart-chain', base:'base', eth:'ethereum'};
-  if (CG_PLAT[chain]) await pool(tok.filter(m=>!info[m]?.icon).slice(0,12), 4, async m=>{
+  const CG_PLAT={bsc:'binance-smart-chain', bnb:'binance-smart-chain', base:'base', eth:'ethereum'};   // chain key is 'bsc': with only 'bnb' here BNB tokens never got their CoinGecko icon
+  if (CG_PLAT[chain]) await pool(tok.filter(m=>!info[m]?.icon).slice(0,20), 4, async m=>{
     const j=await fetchJson(`https://api.coingecko.com/api/v3/coins/${CG_PLAT[chain]}/contract/${m}`);
     if (j?.image?.small){ info[m]=info[m]||{sym:j.symbol?.toUpperCase(), price:j.market_data?.current_price?.usd??null, src:'CoinGecko'}; info[m].icon=j.image.small; }
   });
@@ -1034,8 +1110,8 @@ async function stonkPairs(mints){
   return out;
 }
 
-const CHAIN_LABEL = {solana:'Solana', robinhood:'Robinhood Chain', bsc:'BNB Chain', eth:'Ethereum', base:'Base', monad:'Monad', all:'all chains'};
-const PLAT_COLOR = {'StonkFun':'#7b4dff','pump.fun':'#5ee6a8','Pons':'#ff8a3d','Flap':'#e0a800','Four.meme':'#f0b90b','Ember':'#ff6b6b','Scribe':'#a996ff','Coin rewards':'#4cc9f0','Creator rewards':'#ff7ad9'};
+const CHAIN_LABEL = {solana:'Solana', elysium:'Elysium', robinhood:'Robinhood Chain', bsc:'BNB Chain', eth:'Ethereum', base:'Base', monad:'Monad', all:'all chains'};
+const PLAT_COLOR = {'Montra':'#97fce4','StonkFun':'#7b4dff','pump.fun':'#5ee6a8','Pons':'#ff8a3d','Flap':'#e0a800','Four.meme':'#f0b90b','Ember':'#ff6b6b','Scribe':'#a996ff','Coin rewards':'#4cc9f0','Creator rewards':'#ff7ad9'};
 const platColor = p => PLAT_COLOR[p]||'#9aa0a6';
 const MIN_ROW_USD = 2;
 let KB_P=[]; const KB_SOL={};   // KB_SOL: wallet -> compact Solana txs of the last scan, for hold receipts   // wallet -> compact Solana txs of the last scan, for hold receipts
@@ -1248,7 +1324,7 @@ function drawHold(h){
   x.fillStyle=OR; x.fillText(amt,56,244); const aw=x.measureText(amt).width, RX=56+aw+44;
   x.font=I(700,38); x.fillStyle=TX; x.fillText('back in '+tk(h.sym),RX,176); x.fillText('for holding '+fmtDur(h.dur)+(h.holding?' so far':''),RX,222);
   const sg=v=>(v>=0?'+':'−')+fmtUsd(Math.abs(v)); x.font=I(600,24); x.fillStyle=MU;
-  x.fillText(h.trade!=null && h.trade+h.usd>=0 ? `trade ${sg(h.trade)}, total ${sg(h.trade+h.usd)}` : `${h.ps.length} payout${h.ps.length===1?'':'s'}`+(h.holding?', still holding':''), RX, 262);
+  x.fillText(h.trade!=null && h.trade+h.usd>=0 ? `trade ${sg(h.trade)}, total ${sg(h.trade+h.usd)}` : `${(h.n??h.ps.length).toLocaleString('en-US')} payout${(h.n??h.ps.length)===1?'':'s'}`+(h.holding?', still holding':''), RX, 262);
   // the climb: the line is what you had earned so far, the bars behind it what came in each day (or hour, for short holds)
   const X0=60,X1=W-60, t0=h.s, t1=Math.max(h.s+60,h.e||Date.now()/1000), sx=t=>X0+(Math.min(t1,Math.max(t0,t))-t0)/(t1-t0)*(X1-X0);
   const px1=h.usd/h.amt||0, ps=[...h.ps].sort((p,q)=>p.t-q.t), usdOf=p=>(+p.d||0)*px1;
@@ -1360,7 +1436,7 @@ for (const [k,v] of Object.entries(LINKS)) document.querySelectorAll(`[data-link
 document.addEventListener('click', e=>{ const b=e.target.closest('.addw'); if(!b) return;
   const cur=$('wallet').value.split(/[\s,;]+/).filter(Boolean); for (const w of b.dataset.w.split(' ')) if(!cur.includes(w)) cur.push(w);
   $('wallet').value=cur.join(' '); run(); });
-const CHAIN_NAME={sol:'Solana', bsc:'BNB', base:'Base', eth:'Ethereum', robinhood:'Robinhood'};
+const CHAIN_NAME={sol:'Solana', ely:'Elysium', bsc:'BNB', base:'Base', eth:'Ethereum', robinhood:'Robinhood'};
 let chainLeft={}, chainFound={}, foundTotal=0;
 const PROG={sol:null, pct:0};
 function progReset(){ $('liveWrap')?.classList.remove('knok'); KN_SHOWN=0; KN_CARD=null; KN_ANIM++; mainChipReset(); Object.assign(DIAG,{req:0,sigs:0,hit:0,ms:0}); PROG.sol=null; PROG.pct=0; const b=$('kbBar'); if (b){ b.style.transition='none'; b.style.width='0%'; void b.offsetWidth; b.style.transition=''; } $('kbLog').innerHTML=''; }
@@ -2164,8 +2240,10 @@ let HOLD_LIST=null;
 function holdRows(){ if (HOLD_LIST) return HOLD_LIST; const out=[];
   for (const r of KB_P||[]){ const opts=r.parts&&r.parts.length?r.parts.filter(p=>!p.q).map(p=>p.lab):[null];
     for (const o of opts){ const h=holdFor(r,o); if (h && h.usd>=0.01) out.push(h); } }
+  for (const h of MONTRA_HOLDS) if (h.usd>=0.01) out.push(h);
   return HOLD_LIST=out.sort((a,b)=>b.usd-a.usd).slice(0,12); }
 async function holdReady(h){
+  if (h.evm){ if (h.coinIcon && !(h.coinIcon in iconCache)) iconCache[h.coinIcon]=await imgFromUrl(h.coinIcon); await document.fonts.ready; return h; }
   if (!(h.mint in HELD_ICON)){ HELD_ICON[h.mint]=null; try{ const m=await solanaMeta([h.mint]); if (m?.[h.mint]?.icon) HELD_ICON[h.mint]=m[h.mint].icon; }catch(e){} }
   h.coinIcon=HELD_ICON[h.mint]; if (h.coinIcon && !(h.coinIcon in iconCache)) iconCache[h.coinIcon]=await imgFromUrl(h.coinIcon); await document.fonts.ready; return h; }
 function renderCoinPick(){
@@ -2459,6 +2537,7 @@ async function run(){
     for (const k in memo) if (k.startsWith(tag) && memo[k] && !(k.slice(tag.length) in out) && k.slice(tag.length).startsWith('native:')) out[k.slice(tag.length)]=memo[k];
     return out;
   };
+  MONTRA_HOLDS=[]; MONTRA_META={};
   LIVE={items:{}, seen:new Set(), shown:0, dirty:false}; $('liveWrap').classList.add('hidden'); $('liveSum').textContent='$0.00';
   // seen before? show what the last check found within a second, the full scan below still counts everything fresh
   $('lastChk').classList.add('hidden');
@@ -2470,7 +2549,7 @@ async function run(){
   let liveBusy=false;
   const livePrice = async()=>{ if (!LIVE || !LIVE.dirty || liveBusy) return; liveBusy=true; LIVE.dirty=false;
     try{ const by={}; for (const it of Object.values(LIVE.items)) (by[it.chain]=by[it.chain]||[]).push(it.asset);
-      const metas={}; await Promise.all(Object.entries(by).map(async([c,l])=>{ metas[c] = c==='solana' ? await cachedMeta('sol:', l, solanaMeta) : await cachedMeta(c+':', l, x=>evmMeta(c,x)); }));
+      const metas={}; await Promise.all(Object.entries(by).map(async([c,l])=>{ metas[c] = c==='solana' ? await cachedMeta('sol:', l, solanaMeta) : c==='elysium' ? MONTRA_META : await cachedMeta(c+':', l, x=>evmMeta(c,x)); }));
       if (!LIVE) return; let tot=0;
       for (const it of Object.values(LIVE.items)){ const m=(metas[it.chain]||{})[it.asset]||{}; let pr=m.price; if (pr==null && stableAt(it.asset, m.sym||it.sym)) pr=1; if (pr!=null) tot+=rawToNum(it.raw,it.dec)*pr; }
       for (const it of Object.values(LIVE.items)){ const ic=((metas[it.chain]||{})[it.asset]||{}).icon || MAJOR_ICON[(((metas[it.chain]||{})[it.asset]||{}).sym||it.sym||'').toUpperCase()]; if (ic) preThumb(ic); }
@@ -2482,12 +2561,13 @@ async function run(){
   const tick=(j,r)=>{ done++; $('prog').style.width=(done/jobs.length*90)+'%'; chainDone(j,r); };
   const runJob = async j=>{
     if (j.kind==='sol'){ const r=await scanSolana(j.w, hk, ak); tick(j,r); return [j,r]; }
+    if (j.kind==='montra'){ try{ const r=await scanMontra(j.w); liveEvm(r); tick(j,r); return [j,r]; }catch(e){ tick(j,null); return [j,{error:e}]; } }
     for (let a=0;;a++){
       try{ const r=await scanEvm(j.c, j.w, ak, relayReady); liveEvm(r); tick(j,r); return [j,r]; }
       catch(e){ if (a<2 && !e.notEnabled){ await sleep(1500*(a+1)); continue; } tick(j,null); return [j,{error:e}]; }
     }
   };
-  const addWallet = w => { const js = isSol(w) ? [{kind:'sol', w}] : Object.keys(EVM_CHAINS).map(c=>({kind:'evm', w, c})); for (const j of js){ jobs.push(j); chainAdd(j); runs.push(runJob(j)); } };
+  const addWallet = w => { const js = isSol(w) ? [{kind:'sol', w}] : [...Object.keys(EVM_CHAINS).map(c=>({kind:'evm', w, c})), {kind:'montra', w, c:'ely'}]; for (const j of js){ jobs.push(j); chainAdd(j); runs.push(runJob(j)); } };
   progBase=0; progSpan=0;
   chainStart([]);
   try{
@@ -2516,9 +2596,9 @@ async function run(){
     const notes=[], checks=[];
     let payouts=[], suspects=[], txTotal=0, partial=false;
     let stonkMints=new Set();
-    const skipped={}, evmAcc={}, unclaimed=[];
+    const skipped={}, evmAcc={}, unclaimed=[], montraWait=[];
     for (const [j,r] of res){
-      if (r?.error){ const L=EVM_CHAINS[j.c].label; (skipped[L]=skipped[L]||{notEnabled:!!r.error.notEnabled, msg:r.error.message}); continue; }
+      if (r?.error){ const L=j.kind==='montra'?'Elysium':EVM_CHAINS[j.c].label; (skipped[L]=skipped[L]||{notEnabled:!!r.error.notEnabled, msg:r.error.message}); continue; }
       if (r.partial) partial=true;
       if (r.deepFailed) checks.push(`<span class="chk warn">⚠ ${j.kind==='sol'?'Solana':EVM_CHAINS[j.c].label}: second pass didn't finish, so creator drops and older history not included</span>`);
       payouts=payouts.concat(r.payouts); suspects=suspects.concat(r.suspects||[]);
@@ -2531,6 +2611,10 @@ async function run(){
         else if (!r.recon) checks.push(`<span class="chk">… Solana balance check running</span>`);
         else if (r.recon) checks.push(r.recon.bad===0?`<span class="chk ok">✓ Solana ${sols.size>1?short(j.w)+' ':''}balance check · ${r.recon.ok}/${r.recon.ok} accounts</span>`:`<span class="chk warn">⚠ ${r.recon.bad} Solana account(s) didn't reconcile. Run again</span>`);
         if (r.recon?.moved) checks.push(`<span class="chk warn">${r.recon.moved} account(s) changed during the scan</span>`);
+      } else if (j.kind==='montra'){
+        for (const x of r.waiting||[]) montraWait.push(x);
+        const nc=new Set(r.payouts.map(p=>p.coin)).size;
+        checks.push(`<span class="chk ok">✓ Elysium · Montra ${nc?`· paid by ${nc} coin${nc>1?'s':''}`:'· no holder rewards'}</span>`);
       } else {
         unclaimed.push(...(r.unclaimed||[]));
         txTotal+=r.transfers; const L=EVM_CHAINS[j.c].label, e=evmAcc[L]||(evmAcc[L]={incoming:0,trades:0,bridge:0,rewards:0,direct:0,spam:0,review:0,tok:0,grew:0,partial:false});
@@ -2561,11 +2645,19 @@ async function run(){
     ]);
     const metaByChain = {solana:mSol}; chainKeys.forEach((c,i)=>metaByChain[c]=mEvm[i]);
 
-    const meta = Object.assign({}, mSol, ...mEvm);
+    const meta = Object.assign({}, mSol, ...mEvm, MONTRA_META); metaByChain.elysium = MONTRA_META;
+    { // Montra rewards still waiting to be claimed on coins still held
+      const by={}; for (const x of montraWait){ const k=x.asset; (by[k]=by[k]||{sym:x.sym, amt:0, coins:new Set()}); by[k].amt+=rawToNum(x.raw,x.dec); by[k].coins.add(x.coinSym); }
+      for (const [a,v] of Object.entries(by)){ const pr=MONTRA_META[a]?.price; if (v.amt<=0) continue;
+        checks.push(`<span class="chk">Elysium · ${fmtAmt(v.amt)} ${esc(v.sym)}${pr!=null?` (${fmtUsd(v.amt*pr)})`:''} still waiting to be claimed on Montra (${[...v.coins].slice(0,3).map(c=>'$'+esc(c)).join(', ')})</span>`); } }
     for (const k in meta){ const m=meta[k]; if (m?.icon && /coingecko\.com\/coins\/images\/\d+\/(thumb|small)\//.test(m.icon)) m.icon=m.icon.replace(/\/(thumb|small)\//,'/large/'); }
     for (const p of payouts){ const m=meta[p.asset]; const s=(m?.sym||p.sym||'').toUpperCase().replace(/[^A-Z.]/g,'');
       if (m?.icon && m.icon.includes('cdn.robinhood.com/ncw_assets') && s) m.icon=stockIcon(s); }
     for (const p of payouts){ const m=meta[p.asset]||(meta[p.asset]={}); if (m.icon) continue; const ic=MAJOR_ICON[(m.sym||p.sym||'').toUpperCase()]; if (ic) m.icon=ic; }
+    // tokenized stocks on BNB/Base (SPCXB, NVDAB, FXIon...) usually have no icon anywhere: use the stock's own logo when the price says it's a stock
+    for (const p of payouts){ if (p.chain==='solana') continue; const m=meta[p.asset]||(meta[p.asset]={}); if (m.icon) continue;
+      const S=(m.sym||p.sym||'').toUpperCase().replace(/[^A-Z]/g,''), base=(S.match(/^([A-Z]{2,5}?)(ON|B|X)$/)||[])[1];
+      if (base && (m.price||0)>5){ const u=stockIcon(base); if (/tradingview/.test(u)) m.icon=u; } }   // only square logos: the fallback host has wide wordmarks that crop badly
     for (const p of payouts){ const m=meta[p.asset]||(meta[p.asset]={}); const sym=(m.sym||p.sym||'').toUpperCase(); if (m.price==null && stableAt(p.asset, sym)){ m.price=1; m.src='stablecoin'; m.sym=m.sym||p.sym; } }
     const needSym=[...new Set([...Object.keys(pairs), ...pumpCoins])].filter(m=>!(mSol[m]?.sym)&&!(mPump[m]?.sym));
     if (needSym.length && hk){
@@ -2596,7 +2688,7 @@ async function run(){
       const g=groups[k]||(groups[k]={payer:p.src||null, chain:p.chain, platform:p.platform, asset:p.asset, raw:0n, dec:p.dec, count:0, last:0, proofs:[], coins:new Set(), sym:p.sym, held:new Set()});
       if (p.held) for (const m of p.held) g.held.add(m);
       if (p.coin) (g.cm=g.cm||new Set()).add(p.coin);
-      g.raw+=p.raw; g.count++; g.last=Math.max(g.last,p.t);
+      g.raw+=p.raw; g.count+=(p.n||1); g.last=Math.max(g.last,p.t||0);
       g.proofs.push({sig:p.sig, t:p.t, link:p.link, d:rawToNum(p.raw,p.dec)});
       if ((p.platform==='pump.fun'||p.platform==='Scribe'||(p.platform==='Creator rewards'&&p.chain==='solana')) && p.coin) g.coins.add(mPump[p.coin]?.sym || short(p.coin));
       if (p.chain!=='solana' && p.coin) g.coins.add(p.coinSym || short(p.coin));

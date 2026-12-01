@@ -1,7 +1,7 @@
 import { cached, getCached, putCached, okRpc, json } from '../../_lib/cache.js';
 import { EVM_PARAMS } from '../../_lib/params.js';
 import { charge } from '../../_lib/budget.js';
-const NETS = new Set(['bnb-mainnet', 'robinhood-mainnet', 'eth-mainnet', 'base-mainnet', 'solana-mainnet']);
+const NETS = new Set(['bnb-mainnet', 'robinhood-mainnet', 'eth-mainnet', 'base-mainnet', 'solana-mainnet', 'elysium-mainnet']);
 const ALLOWED = new Set(['alchemy_getAssetTransfers','eth_call','eth_getBalance','eth_getCode','eth_getTransactionByHash',
   'eth_getTransactionReceipt','eth_blockNumber',
   'getTransaction','getSlot']);
