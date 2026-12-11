@@ -9,7 +9,7 @@ const json = (o, s, h = {}) => new Response(JSON.stringify(o), { status: s, head
 export async function onRequest(ctx) {
   const { request, next, env } = ctx;
   const path = new URL(request.url).pathname;
-  if (path === '/api/admin' || path === '/api/yield/ingest' || path === '/api/coins/ingest' || request.method === 'OPTIONS') return next();  // these check their own key
+  if (path === '/api/admin' || path === '/api/tg' || path === '/api/yield/ingest' || path === '/api/coins/ingest' || request.method === 'OPTIONS') return next();  // these check their own key
   // link preview pictures are fetched by X, Telegram and Discord bots, which send no origin
   if (path === '/api/wcard' && request.method === 'GET') return next();
   const site = request.headers.get('sec-fetch-site');

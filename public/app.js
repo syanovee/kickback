@@ -448,6 +448,20 @@ function kbRun(ws, partner){ return fetch('/api/run',{method:'POST',headers:{'Co
 const runAuth = async () => { try{ const r=await window.__runP; return r?{wallets:r.wallets, run:r.run, tok:r.t}:null; }catch(e){ return null; } };
 // writes that are checked against the check's own log entry wait for it (a few seconds at most)
 const afterLog = () => Promise.race([Promise.resolve(window.__lastLog), sleep(4000)]).catch(()=>{});
+// opened from the Telegram bot as a Mini App: Telegram puts its signed launch data in the URL hash.
+// When the check is done, the page tells the bot (api/tgdone), and the bot posts the result in the chat.
+const TG_INIT=(()=>{ try{ return new URLSearchParams(location.hash.slice(1)).get('tgWebAppData')||''; }catch(e){ return ''; } })();
+let TG_SENT=false, TG_T=0;
+function tgDone(){ if (!TG_INIT || TG_SENT) return; TG_SENT=true; clearTimeout(TG_T);
+  Promise.resolve(window.__lastLog).then(runAuth).then(async a=>{ if (!a) return;
+    let img=''; try{ if (window.__share && (window.__share.total||0)>=0.005) img=await cardUp(drawCard()); }catch(e){}   // the same card the site shares
+    const r=await fetch('/api/tgdone',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({init:TG_INIT, ...a, img})});
+    if (r.ok) setTimeout(tgClose, 1500); }).catch(()=>{}); }
+// close the Mini App so the result in the chat is what you see (Telegram's own bridge, no SDK script needed)
+function tgClose(){ const ev=JSON.stringify({eventType:'web_app_close',eventData:{}});
+  try{ if (window.TelegramWebviewProxy?.postEvent) return window.TelegramWebviewProxy.postEvent('web_app_close','{}'); }catch(e){}
+  try{ if (window.external && 'notify' in window.external) return window.external.notify(ev); }catch(e){}
+  try{ window.parent.postMessage(ev,'https://web.telegram.org'); }catch(e){} }
 function logEvent(o){ if ((TESTRUN && !TESTSITE) || !LOG_API || !window.__runP) return Promise.resolve();
   const p=window.__runP.then(r=>{ const body=JSON.stringify({run:r.run, tok:r.t, ...(o.kind==='copy'||o.kind==='post'?{wallets:r.wallets}:{}), ...o});
     return fetch(LOG_API,{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body}).catch(()=>{}); }).catch(()=>{});
@@ -2782,6 +2796,7 @@ async function run(){
         for (const p of Object.values(by).slice(0,40)) seeds.push({c:p.chain, p:p.platform, m:String(p.coin), d:p.distributor?String(p.distributor):null, a:String(p.asset||''), s:String(p.sig||'').startsWith('record:')?null:p.sig, t:p.t||0}); }
       logEvent({kind:second?'final':'first', seeds, wallets:inputs, linked:found.map(l=>l.address), total:Math.round(total*100)/100, plats, coins, payouts:payouts.length,
         chains:new Set(rows.map(r=>r.chain)).size, secs:Math.round((Date.now()-t0)/1000), handle:pfpHandle||'', flags, mobile:matchMedia('(max-width:999px)').matches, ref:document.referrer, search:location.search}); }
+    if (TG_INIT){ if (second) tgDone(); else { clearTimeout(TG_T); TG_T=setTimeout(tgDone, 90000); } }   // the deep check usually follows; if it doesn't, report the first result
     { const rl=$('reportLink'); if (rl){ const top=Object.entries(byPlat).sort((a,b)=>b[1].usd-a[1].usd).slice(0,6).map(([k,v])=>`${k}: ${fmtUsd(v.usd)}`).join('\n');
       const body=`Kickback report\n\nWallet: ${inputs.join(', ')}${found.length?'\nLinked: '+found.map(l=>l.address).join(', '):''}\nFound: ${fmtUsd(total)}${second?'':' (first pass)'}\n${top}\n\nWhat looks wrong: `;
       rl.href=REPORT_DM+'&text='+encodeURIComponent(body.slice(0,1800)); } }
