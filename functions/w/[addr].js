@@ -13,7 +13,7 @@ export async function onRequestGet({ params, request, env }) {
     card = await env.DB.prepare(`SELECT ts, total FROM ${prod ? 'wcard' : 'wcard_test'} WHERE w = ?1`).bind(w).first().catch(() => null);
     if (card) total = card.total;
     else {
-      const r = await env.DB.prepare(`SELECT COALESCE(total_final,total) AS t FROM ${prod ? 'scan_log' : 'scan_log_test'} WHERE wallets = ?1 AND COALESCE(total_final,total) > 0
+      const r = await env.DB.prepare(`SELECT COALESCE(total_final,total) AS t FROM ${prod ? 'scan_log' : 'scan_log_test'} WHERE ${w.startsWith('0x') ? 'lower(wallets)' : 'wallets'} = ?1 AND COALESCE(total_final,total) > 0
         AND COALESCE(flags,'') NOT LIKE '%tease%' AND COALESCE(flags,'') NOT LIKE '%studio%' AND COALESCE(flags,'') NOT LIKE '%embed%' AND COALESCE(flags,'') NOT LIKE '%event-only%'
         ORDER BY ts DESC LIMIT 1`).bind(w).first().catch(() => null);
       total = r?.t || 0;

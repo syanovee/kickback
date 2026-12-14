@@ -8,7 +8,7 @@ export async function onRequestGet({ request, env }) {
   let r = null;
   try {
     r = await env.DB.prepare(`SELECT COALESCE(total_final,total) AS t, COALESCE(ts_final,ts) AS ts, coins FROM scan_log
-      WHERE wallets = ?1 AND COALESCE(total_final,total) > 0 AND COALESCE(flags,'') NOT LIKE '%tease%' AND COALESCE(flags,'') NOT LIKE '%studio%'
+      WHERE ${w.startsWith('0x') ? 'lower(wallets)' : 'wallets'} = ?1 AND COALESCE(total_final,total) > 0 AND COALESCE(flags,'') NOT LIKE '%tease%' AND COALESCE(flags,'') NOT LIKE '%studio%'
       AND COALESCE(flags,'') NOT LIKE '%embed%' AND COALESCE(flags,'') NOT LIKE '%event-only%' ORDER BY ts DESC LIMIT 1`).bind(w.startsWith('0x') ? w.toLowerCase() : w).first();
   } catch {}
   if (!r) return new Response('{}', { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' } });
