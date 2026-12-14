@@ -4,6 +4,8 @@ export const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;',
 const usd = v => { v = Number(v || 0); return '$' + v.toLocaleString('en-US', v >= 1000 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };   // $1,139 · $564.37
 const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 3600 ? Math.round(s / 60) + 'm ago' : s < 86400 ? Math.round(s / 3600) + 'h ago' : Math.round(s / 86400) + 'd ago'; };
 export const short = w => w.slice(0, 4) + '…' + w.slice(-4);
+// the log keeps an EVM wallet as it was typed (often checksummed, mixed case), so EVM lookups compare lower-cased
+const col = w => w.startsWith('0x') ? 'lower(wallets)' : 'wallets';
 export const logTable = host => /(^|\.)getkickback\.fun$/.test(host) ? 'scan_log' : 'scan_log_test';
 const NOT = `COALESCE(flags,'') NOT LIKE '%tease%' AND COALESCE(flags,'') NOT LIKE '%studio%' AND COALESCE(flags,'') NOT LIKE '%embed%' AND COALESCE(flags,'') NOT LIKE '%event-only%'`;
 const COLS = 'COALESCE(total_final,total) AS t, COALESCE(ts_final,ts) AS ts, plats, payouts, coins';
@@ -22,7 +24,7 @@ function shape(r) {
 export async function byWallet(env, host, w) {
   const k = w.startsWith('0x') ? w.toLowerCase() : w;
   for (const T of [...new Set([logTable(host), 'scan_log'])]) {
-    const r = await env.DB.prepare(`SELECT ${COLS} FROM ${T} WHERE wallets = ?1 AND ${NOT} ORDER BY ts DESC LIMIT 1`).bind(k).first().catch(() => null);
+    const r = await env.DB.prepare(`SELECT ${COLS} FROM ${T} WHERE ${col(k)} = ?1 AND ${NOT} ORDER BY ts DESC LIMIT 1`).bind(k).first().catch(() => null);
     if (r) { const f = shape(r); f.card = !!(await env.DB.prepare('SELECT 1 AS y FROM wcard WHERE w = ?1').bind(k).first().catch(() => null)); return f; }
   }
   return null;
