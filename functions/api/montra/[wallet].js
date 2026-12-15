@@ -37,7 +37,8 @@ export async function onRequestGet(ctx) {
   const rows = [];
   for (const t of tokens) {
     let raw = 0n; try { raw = BigInt(t.pushed || '0') + BigInt(t.claimed || '0'); } catch (e) {}
-    if (raw <= 0n) continue;
+    // a coin still held may have rewards waiting before anything was pushed or claimed: keep it for the unclaimed read below
+    if (raw <= 0n && String(t.balance || '0') === '0') continue;
     const q = t.quote || {}, qa = String(q.address || '0x0000000000000000000000000000000000000000').toLowerCase();
     const usd = q.usd != null ? +q.usd : (prices[qa]?.usd ?? null);
     rows.push({ token: String(t.address || '').toLowerCase(), sym: t.symbol || null, quote: qa, qsym: q.symbol || prices[qa]?.sym || null, dec: +(q.decimals ?? 18),
@@ -46,7 +47,7 @@ export async function onRequestGet(ctx) {
   // still waiting to be claimed, on coins the wallet still holds (live read, at most 15)
   const held = rows.filter(r => r.balance !== '0').slice(0, 15);
   await Promise.all(held.map(async r => { try { const j = await getJ(`${B}/api/tokens/${r.token}/rewards/${w}`, 1); if (j?.earned && j.earned !== '0') r.unclaimed = String(j.earned); } catch (e) {} }));
-  const res = json({ wallet: w, block, rows }, 200, 'public, max-age=300');
+  const res = json({ wallet: w, block, rows: rows.filter(r => r.raw !== '0' || r.unclaimed) }, 200, 'public, max-age=300');
   waitUntil(cache.put(key, res.clone()));
   return res;
 }

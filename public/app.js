@@ -1026,7 +1026,7 @@ async function scanMontra(w){
   for (const r of j.rows||[]){
     const asset=r.quote, sym=r.qsym||'?';
     MONTRA_META[asset] = {price:r.usd, sym, src:'Montra', icon:MAJOR_ICON[sym.toUpperCase()]};
-    payouts.push({chain:'elysium', platform:'Montra', asset, sym, raw:BigInt(r.raw), dec:r.dec, t:0, sig:'montra:'+r.token, link:'https://montramarkets.xyz/', coin:r.token, coinSym:r.sym, n:Math.max(1,(r.pushes||0)+(r.claims||0))});
+    if (BigInt(r.raw) > 0n) payouts.push({chain:'elysium', platform:'Montra', asset, sym, raw:BigInt(r.raw), dec:r.dec, t:0, sig:'montra:'+r.token, link:'https://montramarkets.xyz/', coin:r.token, coinSym:r.sym, n:Math.max(1,(r.pushes||0)+(r.claims||0))});
     if (r.unclaimed) waiting.push({asset, sym, raw:BigInt(r.unclaimed), dec:r.dec, coinSym:r.sym});
   }
   montraHolds(w, j.rows||[]);
