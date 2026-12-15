@@ -43,6 +43,14 @@ test('getTransactionsForAddress enforces detail/limit pairing and known keys onl
       maxSupportedTransactionVersion: 0, paginationToken: 'abc~123',
       filters: { status: 'succeeded', tokenAccounts: 'balanceChanged', blockTime: { gte: 1, lt: 2 }, slot: { gte: 3 } },
     }]);
+  // filters.tokenAccounts is allowlisted verbatim (params.js: balanceChanged|none|all,
+  // copied as-is, never rewritten) — input and expected values are identical by design
+  for (const v of ['balanceChanged', 'none', 'all']) {
+    assert.deepEqual(
+      SOL_PARAMS.getTransactionsForAddress([PK, { transactionDetails: 'signatures', limit: 10, filters: { tokenAccounts: v } }]),
+      [PK, { transactionDetails: 'signatures', limit: 10, filters: { tokenAccounts: v } }]);
+  }
+  assert.equal(SOL_PARAMS.getTransactionsForAddress([PK, { transactionDetails: 'signatures', limit: 10, filters: { tokenAccounts: 'bogus' } }]), null);
   // full detail caps at 100, signatures at 1000
   assert.equal(SOL_PARAMS.getTransactionsForAddress([PK, { transactionDetails: 'full', limit: 101 }]), null);
   assert.equal(SOL_PARAMS.getTransactionsForAddress([PK, { transactionDetails: 'signatures', limit: 1001 }]), null);
