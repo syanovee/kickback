@@ -1,0 +1,19 @@
+# The browser and the server each carry a copy of solCompact (payout detection).
+# Fail the pull request if the two copies drift apart. No secrets needed.
+name: check-compact
+on:
+  pull_request:
+    paths:
+      - public/app.js
+      - functions/_lib/compact.js
+      - tools/check-compact.mjs
+      - .github/workflows/check-compact.yml
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/check-compact.mjs
