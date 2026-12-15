@@ -26,12 +26,32 @@ export async function onRequestPost({ request, env }) {
     st.push(DB.prepare(`INSERT INTO y_coin (mint, added, ${cols.join(',')}) VALUES (?1, ?2${cols.map((_, i) => ', ?' + (i + 3)).join('')})
       ON CONFLICT(mint) DO UPDATE SET ${cols.map(k => `${k} = excluded.${k}`).join(', ') || 'mint = mint'}`).bind(c.mint, Math.floor(Date.now() / 1000), ...cols.map(k => v(c[k]))));
   }
-  for (const h of b.hours || []) {
-    const [mint, hr, raw, mode] = h || [];
-    if (typeof mint !== 'string' || !Number.isInteger(hr) || !RAW.test(String(raw))) continue;
-    st.push(mode === 'add'
-      ? DB.prepare(`INSERT INTO y_hour (mint, h, raw) VALUES (?1, ?2, ?3) ON CONFLICT(mint, h) DO UPDATE SET raw = CAST(CAST(raw AS INTEGER) + CAST(excluded.raw AS INTEGER) AS TEXT)`).bind(mint, hr, String(raw))
-      : DB.prepare(`INSERT INTO y_hour (mint, h, raw) VALUES (?1, ?2, ?3) ON CONFLICT(mint, h) DO UPDATE SET raw = excluded.raw`).bind(mint, hr, String(raw)));
+  // 'add' totals are raw units past SQLite's 64-bit INTEGER (30 digits are accepted and
+  // yView reads them with BigInt), so they are summed here, not with a CAST in SQL: the
+  // cast saturates at int64 and stores text like '9.2233720368547758e+18', which BigInt
+  // then rejects and the hour reads as zero. The measuring job is the only writer.
+  const hourRows = (b.hours || []).filter(h => {
+    const [mint, hr, raw] = h || [];
+    return typeof mint === 'string' && Number.isInteger(hr) && RAW.test(String(raw));
+  });
+  const hourTotal = new Map();   // mint|h -> [mint, h, BigInt total after this post]
+  const needStored = [...new Map(hourRows.filter(h => h[3] === 'add').map(h => [h[0] + '|' + h[1], h])).values()];
+  for (let i = 0; i < needStored.length; i += 100) {
+    const chunk = needStored.slice(i, i + 100);
+    const where = chunk.map((_, k) => `(mint = ?${2 * k + 1} AND h = ?${2 * k + 2})`).join(' OR ');
+    const stored = (await DB.prepare(`SELECT mint, h, raw FROM y_hour WHERE ${where}`)
+      .bind(...chunk.flatMap(h => [h[0], h[1]])).all()).results || [];
+    for (const r of stored) {
+      try { hourTotal.set(r.mint + '|' + r.h, [r.mint, r.h, BigInt(r.raw)]); } catch { /* a corrupt stored total starts again from this add */ }
+    }
+  }
+  for (const [mint, hr, raw, mode] of hourRows) {
+    const k = mint + '|' + hr, prev = hourTotal.get(k);
+    hourTotal.set(k, [mint, hr, mode === 'add' ? (prev ? prev[2] : 0n) + BigInt(raw) : BigInt(raw)]);
+  }
+  for (const [mint, hr, total] of hourTotal.values()) {
+    st.push(DB.prepare(`INSERT INTO y_hour (mint, h, raw) VALUES (?1, ?2, ?3) ON CONFLICT(mint, h) DO UPDATE SET raw = excluded.raw`)
+      .bind(mint, hr, total.toString()));
   }
   for (const s of b.stats || []) {
     if (typeof s?.mint !== 'string') continue;
