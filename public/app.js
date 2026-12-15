@@ -757,7 +757,12 @@ const BRIDGE_ADDRS = new Set([RELAY_ROUTER, '0xf70da97812cb96acdf810712aa562db8d
 const SEL_CLAIMED_FEE = '0x89661ea2', SEL_CLAIMABLE_FEE = '0xa1c59afc', SEL_QUOTE = '0x999b93af';
 const SEL_TOKEN = '0xfc0c546a', SEL_INDEX_TOKEN = '0xe7d015f2', SEL_RATE_HOLDER = '0x6234b84f', SEL_BALANCE = '0x70a08231';
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const decStr = h=>{ try{ const len=parseInt(h.slice(66,130),16); return decodeURIComponent(h.slice(130,130+len*2).replace(/(..)/g,'%$1')); }catch(e){ return null; } };
+// symbol() result: an ABI string, or bytes32 on older ERC20s; null when there is no usable symbol
+const decStr = h=>{ try{ if (typeof h!=='string' || !/^0x[0-9a-fA-F]*$/.test(h)) return null; const hex=h.slice(2);
+  if (hex.length===64) return decodeURIComponent(hex.replace(/(00)+$/,'').replace(/(..)/g,'%$1')) || null;
+  if (hex.length<128) return null; const len=parseInt(hex.slice(64,128),16);
+  if (!Number.isFinite(len) || hex.length<128+len*2) return null;
+  return decodeURIComponent(hex.slice(128,128+len*2).replace(/(..)/g,'%$1')) || null; }catch(e){ return null; } };
 const addrOf = r => (r && r.length>=66 && !/^0x0*$/.test(r)) ? ('0x'+r.slice(26,66)).toLowerCase() : null;
 async function pool(items, n, fn){ let i=0; await Promise.all(Array.from({length:Math.min(n,items.length)},async()=>{ while(i<items.length){ const x=items[i++]; await fn(x); } })); }
 
@@ -831,7 +836,7 @@ async function scanEvm(chain, A, key, relayReady){
     return 'Coin rewards';
   };
   const coinSym = {};
-  const symOf = async c => { if (coinSym[c]!==undefined) return coinSym[c]; const r=await call(c,SEL_SYMBOL).catch(()=>null); return coinSym[c]=r?decStr(r):(syms[c]||null); };
+  const symOf = async c => { if (coinSym[c]!==undefined) return coinSym[c]; const r=await call(c,SEL_SYMBOL).catch(()=>null); return coinSym[c]=(r && decStr(r)) || syms[c] || null; };
 
   const payouts=[], left=[];
   const platCache={};
