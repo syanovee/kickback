@@ -25,12 +25,11 @@ export async function onRequestPost({ request, env }) {
   if (!prod && !/(^|\.)kickback-test\.pages\.dev$/.test(host)) return json({ ok: true, skipped: 'not prod' });
   const T = prod ? 'scan_log' : 'scan_log_test';
   let b; try { b = await request.json(); } catch { return json({ error: 'bad json' }, 400); }
-  if (b?.kind !== 'tip') {
-    const { wait } = await bump({ request, env }, 'log|' + ipKey(request), [[3600, 600]]);
-    if (wait) return json({ error: 'too many requests' }, 429);
-  }
+  if (b?.kind === 'tip' && !prod) return json({ ok: true, skipped: 'test' });
+  // every kind writes a row, tip included: all of them count against the same per-address log budget
+  const { wait } = await bump({ request, env }, 'log|' + ipKey(request), [[3600, 600]]);
+  if (wait) return json({ error: 'too many requests' }, 429);
   if (b?.kind === 'tip') {
-    if (!prod) return json({ ok: true, skipped: 'test' });
     const act = b.act === 'copy' ? 'copy' : b.act === 'open' ? 'open' : '';
     if (!act) return json({ error: 'bad act' }, 400);
     await env.DB.exec(`CREATE TABLE IF NOT EXISTS tip_log (ts INTEGER, act TEXT, src TEXT, mobile INTEGER, country TEXT)`);
