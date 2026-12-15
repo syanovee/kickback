@@ -22,3 +22,14 @@ if (nextCalled || res.status !== 401) {
   process.exit(1);
 }
 console.log('PASS: sessionless /api/montra request is refused with 401');
+
+// The page only attaches x-kb-s to paths its own KB_PAID regex matches, so the
+// client list must name montra too or the site's own Montra calls would 401.
+import { readFileSync } from 'node:fs';
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const m = app.match(/const KB_PAID = (\/.+\/);/);
+if (!m || !eval(m[1]).test('/api/montra/0x0000000000000000000000000000000000000001')) {
+  console.error('FAIL: client KB_PAID does not match /api/montra/... so the page would not send x-kb-s');
+  process.exit(1);
+}
+console.log('PASS: client KB_PAID matches /api/montra/...');
