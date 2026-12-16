@@ -1,6 +1,8 @@
 // Public: the biggest bags found by scans, for the homepage deck. Totals, coins and the X handle if the person typed one. Never a wallet.
 const MIN = 1000;
 const bad = f => /event-only|studio|embed|knots/.test(f || '');
+// the scan log keeps an EVM wallet as typed (often checksummed), cards/top_hide may hold it lower-cased: compare one form
+const normW = w => String(w || '').startsWith('0x') ? String(w).toLowerCase() : String(w || '');
 export async function onRequestGet({ env }) {
   if (!env.DB) return json({ items: [] });
   let rows = [], skip = new Set();
@@ -11,14 +13,14 @@ export async function onRequestGet({ env }) {
   // wallets already on the wall (posted cards) show there with their real post, so leave them out here
   // a typed X handle is shown only when that handle has a real post on the wall: anyone can type any handle into a check
   const posted = new Set();
-  try { for (const r of (await env.DB.prepare('SELECT c.w, w.author FROM wall w JOIN cards c ON c.id = w.id').all()).results || []) { for (const a of String(r.w || '').split(/[ ,]+/)) if (a) skip.add(a); if (r.author) posted.add(String(r.author).toLowerCase()); } } catch {}
+  try { for (const r of (await env.DB.prepare('SELECT c.w, w.author FROM wall w JOIN cards c ON c.id = w.id').all()).results || []) { for (const a of String(r.w || '').split(/[ ,]+/)) if (a) skip.add(normW(a)); if (r.author) posted.add(String(r.author).toLowerCase()); } } catch {}
   // wallets the owner asked to keep off the homepage
-  try { await env.DB.exec('CREATE TABLE IF NOT EXISTS top_hide (wallet TEXT PRIMARY KEY)'); for (const r of (await env.DB.prepare('SELECT wallet FROM top_hide').all()).results || []) skip.add(r.wallet); } catch {}
+  try { await env.DB.exec('CREATE TABLE IF NOT EXISTS top_hide (wallet TEXT PRIMARY KEY)'); for (const r of (await env.DB.prepare('SELECT wallet FROM top_hide').all()).results || []) skip.add(normW(r.wallet)); } catch {}
   const by = new Map();
   for (const r of rows) {
     if (bad(r.flags)) continue;
-    const ws = String(r.wallets || '').split(' ').filter(Boolean); if (!ws.length || ws.some(w => skip.has(w))) continue;
-    const k = ws.slice().sort().join(' '), cur = by.get(k);
+    const ws = String(r.wallets || '').split(' ').filter(Boolean); if (!ws.length || ws.some(w => skip.has(normW(w)))) continue;
+    const k = ws.map(normW).sort().join(' '), cur = by.get(k);
     if (!cur) by.set(k, { ...r, handle: r.handle || '' });
     else if (!cur.handle && r.handle) cur.handle = r.handle;   // rows come biggest first, so keep that total and borrow a handle from another scan of the same wallet
   }
