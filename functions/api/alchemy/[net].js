@@ -10,7 +10,9 @@ const DAY = 86400, MAX_BATCH = 40;   // the page sends at most 40 per batch
 
 function ttlFor(m, p) {
   if (m === 'eth_getTransactionReceipt' || m === 'eth_getTransactionByHash' || m === 'getTransaction') return 30 * DAY;
-  if (m === 'eth_getCode') return DAY;
+  // code at 'latest' can change any time (an EOA gaining/revoking an EIP-7702 delegation reads as 0xef0100...),
+  // and the page checks exactly that at 'latest': only an explicit block, whose code is fixed, may be cached
+  if (m === 'eth_getCode') { const b = p?.[1]; return typeof b === 'string' && b.startsWith('0x') ? DAY : 0; }
   if (m === 'eth_call') { const data = String(p?.[0]?.data || ''); return data.length === 10 && STATIC_SELECTORS.has(data.toLowerCase()) ? 7 * DAY : 0; }
   if (m === 'eth_getBalance') { const b = p?.[1]; return typeof b === 'string' && b.startsWith('0x') ? 30 * DAY : 0; }
   if (m === 'alchemy_getAssetTransfers') {
