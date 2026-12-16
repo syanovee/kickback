@@ -12,7 +12,9 @@ async function coinbase(ids) {
   return out;
 }
 export async function onRequestGet(ctx) {
-  const ids = (new URL(ctx.request.url).searchParams.get('ids') || '').split(',').map(s => s.trim().toLowerCase()).filter(s => /^[a-z0-9-]{2,40}$/.test(s)).slice(0, 10).sort().join(',');
+  // only the native coins above, the ones the page asks for: a caller picking other
+  // CoinGecko ids would spend the shared provider allowance on prices nobody scans with
+  const ids = [...new Set((new URL(ctx.request.url).searchParams.get('ids') || '').split(',').map(s => s.trim().toLowerCase()).filter(s => CB[s]))].sort().join(',');
   if (!ids) return json({}, 400);
   const good = t => { try { return Object.keys(JSON.parse(t)).length > 0; } catch { return false; } };
   return cached(ctx, 'cg-price', ids, 300, async () => {
