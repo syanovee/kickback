@@ -1,0 +1,26 @@
+# Keeps Kickback's index of Etchy holder payouts current (tools/etchy-job.mjs). Etchy pays holders every hour, $ETCHY every 4 hours.
+# Goes to .github/workflows/ together with the prod release of Etchy support.
+name: etchy
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: etchy
+  cancel-in-progress: false
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/etchy-job.mjs
+        env:
+          SITE: https://kickback-test.pages.dev   # ingest lives on the test site; same database as prod
+          YIELD_KEY: ${{ secrets.YIELD_KEY }}
+          MAX_MIN: '15'

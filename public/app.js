@@ -84,6 +84,9 @@ const W_SOL_DIST = {
 const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const SOL_IGNORE_SIGNERS = new Set([
+  // Etchy's fee router and $ETCHY's reward wallet: their holder payouts come from our Etchy index (scanEtchy), and the router also pays creators
+  'BHmQL25aX2HhY2o6zrdJAVomzfkPGH9TAzpYSW1hoWVo',
+  'EjKaZ7rhjPqZMDxNJ623MnLkV5uYpd4Wg1FuAmeLwPaR',
   'AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN51',
   'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe',
 ]);
@@ -960,6 +963,7 @@ async function scanEvm(chain, A, key, relayReady){
 // Elysium: Montra coins pay holders in their quote asset (HYPE, KNTQ, MONTRA...). Montra's own API knows every payout per wallet,
 // so one call gives the whole picture; amounts are totals per coin (keepers push them in hundreds of small drops), so no per-payout dates.
 let MONTRA_META = {}, MONTRA_HOLDS = [];
+let ETCHY_COINS = [], ETCHY_HELD = null;   // Etchy: coins that paid this wallet (from our index) and the coins it holds now
 // hold receipts for Montra coins: every payout with its time, read in the browser straight from Elysium (Montra's RPC and API allow any origin).
 // The coin's RewardsPushed / RewardsClaimed logs are filtered by the indexed holder, so only this wallet's payouts come back.
 const M_API='https://api.montramarkets.xyz', M_RPC='https://rpc.montramarkets.xyz';
@@ -1032,6 +1036,28 @@ async function scanMontra(w){
   montraHolds(w, j.rows||[]);
   return {payouts, suspects:[], transfers:0, chain:'elysium', waiting};
 }
+
+// Etchy (Bitcoin Runes traded on Solana, etchy.fun): coins set to pay their holders send WBTC (or their own pair) to their top 100
+// holders every hour, $ETCHY every 4 hours. Our index of Etchy's paid rounds (tools/etchy-job.mjs) lists each payment with the coin
+// that paid it, so a check gets exact amounts per coin, and creator payouts from the same Etchy wallet are never counted.
+async function scanEtchy(w){
+  const j = await fetchJson('/api/etchy/'+w);
+  if (!j || j.error) throw new Error(j?.error||'Etchy is not answering right now');
+  const payouts=[];
+  for (const c of j.coins||[]) for (const [t,u,n,sig] of c.hours||[])
+    payouts.push({chain:'solana', platform:'Etchy', asset:c.quote, raw:BigInt(u), dec:c.qdec, t, sig, link:'https://solscan.io/tx/'+sig, coin:c.mint, coinSym:c.sym, n});
+  ETCHY_COINS=j.coins||[]; ETCHY_HELD=Array.isArray(j.held)?new Set(j.held):null; HOLD_LIST=null;
+  return {payouts, suspects:[], transfers:0, chain:'solana'};
+}
+// Etchy hold receipts: from the first payout to the last (or now, while the coin is still held), priced like the rest of this check
+function etchyHolds(){ const out=[], now=Date.now()/1000;
+  for (const c of ETCHY_COINS){ const r=(KB_P||[]).find(x=>x.chain==='solana'&&x.platform==='Etchy'&&x.asset===c.quote); if (!r||r.price==null) continue;
+    const ps=(c.hours||[]).map(([t,u])=>({t, d:rawToNum(BigInt(u), c.qdec)})); if (!ps.length) continue;
+    const amt=ps.reduce((a,p)=>a+p.d,0), usd=amt*r.price;
+    const ETCHY_MINT='GM8EysYT8NRSsoULdeYShbRsUdhoUoiB9EN4eW3YETCH';   // $ETCHY isn't in Etchy's holdings list: it pays every 4 hours, so a payout in the last 6 hours means still held
+    const holding=(ETCHY_HELD&&c.mint!==ETCHY_MINT)?ETCHY_HELD.has(c.mint):(now-c.last<(c.mint===ETCHY_MINT?6:3)*3600), s=c.first, e=holding?null:c.last, dur=Math.max(60,(e||now)-s);
+    out.push({mint:c.mint, ext:true, coinSym:c.sym||short(c.mint), sym:r.sym||'WBTC', s, e, dur, holding, start:true, ps, n:c.n, amt, usd, perH:usd/(dur/3600), trade:null, coinIcon:c.img||null}); }
+  return out; }
 
 async function evmMeta(chain, addrs){
   const C = EVM_CHAINS[chain], info = {};
@@ -1125,7 +1151,7 @@ async function stonkPairs(mints){
 }
 
 const CHAIN_LABEL = {solana:'Solana', elysium:'Elysium', robinhood:'Robinhood Chain', bsc:'BNB Chain', eth:'Ethereum', base:'Base', monad:'Monad', all:'all chains'};
-const PLAT_COLOR = {'Montra':'#97fce4','StonkFun':'#7b4dff','pump.fun':'#5ee6a8','Pons':'#ff8a3d','Flap':'#e0a800','Four.meme':'#f0b90b','Ember':'#ff6b6b','Scribe':'#a996ff','Coin rewards':'#4cc9f0','Creator rewards':'#ff7ad9'};
+const PLAT_COLOR = {'Montra':'#97fce4','Etchy':'#f7931a','StonkFun':'#7b4dff','pump.fun':'#5ee6a8','Pons':'#ff8a3d','Flap':'#e0a800','Four.meme':'#f0b90b','Ember':'#ff6b6b','Scribe':'#a996ff','Coin rewards':'#4cc9f0','Creator rewards':'#ff7ad9'};
 const platColor = p => PLAT_COLOR[p]||'#9aa0a6';
 const MIN_ROW_USD = 2;
 let KB_P=[]; const KB_SOL={};   // KB_SOL: wallet -> compact Solana txs of the last scan, for hold receipts   // wallet -> compact Solana txs of the last scan, for hold receipts
@@ -2252,12 +2278,14 @@ function coinStats(r){
 }
 let HOLD_LIST=null;
 function holdRows(){ if (HOLD_LIST) return HOLD_LIST; const out=[];
-  for (const r of KB_P||[]){ const opts=r.parts&&r.parts.length?r.parts.filter(p=>!p.q).map(p=>p.lab):[null];
+  for (const r of KB_P||[]){ if (r.platform==='Etchy') continue;   // Etchy hold receipts come from etchyHolds(), per coin
+    const opts=r.parts&&r.parts.length?r.parts.filter(p=>!p.q).map(p=>p.lab):[null];
     for (const o of opts){ const h=holdFor(r,o); if (h && h.usd>=0.01) out.push(h); } }
   for (const h of MONTRA_HOLDS) if (h.usd>=0.01) out.push(h);
+  for (const h of etchyHolds()) if (h.usd>=0.01) out.push(h);
   return HOLD_LIST=out.sort((a,b)=>b.usd-a.usd).slice(0,12); }
 async function holdReady(h){
-  if (h.evm){ if (h.coinIcon && !(h.coinIcon in iconCache)) iconCache[h.coinIcon]=await imgFromUrl(h.coinIcon); await document.fonts.ready; return h; }
+  if (h.evm||h.ext){ if (h.coinIcon && !(h.coinIcon in iconCache)) iconCache[h.coinIcon]=await imgFromUrl(h.coinIcon); await document.fonts.ready; return h; }
   if (!(h.mint in HELD_ICON)){ HELD_ICON[h.mint]=null; try{ const m=await solanaMeta([h.mint]); if (m?.[h.mint]?.icon) HELD_ICON[h.mint]=m[h.mint].icon; }catch(e){} }
   h.coinIcon=HELD_ICON[h.mint]; if (h.coinIcon && !(h.coinIcon in iconCache)) iconCache[h.coinIcon]=await imgFromUrl(h.coinIcon); await document.fonts.ready; return h; }
 function renderCoinPick(){
@@ -2551,7 +2579,7 @@ async function run(){
     for (const k in memo) if (k.startsWith(tag) && memo[k] && !(k.slice(tag.length) in out) && k.slice(tag.length).startsWith('native:')) out[k.slice(tag.length)]=memo[k];
     return out;
   };
-  MONTRA_HOLDS=[]; MONTRA_META={};
+  MONTRA_HOLDS=[]; MONTRA_META={}; ETCHY_COINS=[]; ETCHY_HELD=null;
   LIVE={items:{}, seen:new Set(), shown:0, dirty:false}; $('liveWrap').classList.add('hidden'); $('liveSum').textContent='$0.00';
   // seen before? show what the last check found within a second, the full scan below still counts everything fresh
   $('lastChk').classList.add('hidden');
@@ -2576,12 +2604,13 @@ async function run(){
   const runJob = async j=>{
     if (j.kind==='sol'){ const r=await scanSolana(j.w, hk, ak); tick(j,r); return [j,r]; }
     if (j.kind==='montra'){ try{ const r=await scanMontra(j.w); liveEvm(r); tick(j,r); return [j,r]; }catch(e){ tick(j,null); return [j,{error:e}]; } }
+    if (j.kind==='etchy'){ try{ const r=await scanEtchy(j.w); tick(j,r); return [j,r]; }catch(e){ tick(j,null); return [j,{error:e}]; } }
     for (let a=0;;a++){
       try{ const r=await scanEvm(j.c, j.w, ak, relayReady); liveEvm(r); tick(j,r); return [j,r]; }
       catch(e){ if (a<2 && !e.notEnabled){ await sleep(1500*(a+1)); continue; } tick(j,null); return [j,{error:e}]; }
     }
   };
-  const addWallet = w => { const js = isSol(w) ? [{kind:'sol', w}] : [...Object.keys(EVM_CHAINS).map(c=>({kind:'evm', w, c})), {kind:'montra', w, c:'ely'}]; for (const j of js){ jobs.push(j); chainAdd(j); runs.push(runJob(j)); } };
+  const addWallet = w => { const js = isSol(w) ? [{kind:'sol', w}, {kind:'etchy', w, c:'sol'}] : [...Object.keys(EVM_CHAINS).map(c=>({kind:'evm', w, c})), {kind:'montra', w, c:'ely'}]; for (const j of js){ jobs.push(j); chainAdd(j); runs.push(runJob(j)); } };
   progBase=0; progSpan=0;
   chainStart([]);
   try{
@@ -2612,7 +2641,7 @@ async function run(){
     let stonkMints=new Set();
     const skipped={}, evmAcc={}, unclaimed=[], montraWait=[];
     for (const [j,r] of res){
-      if (r?.error){ const L=j.kind==='montra'?'Elysium':EVM_CHAINS[j.c].label; (skipped[L]=skipped[L]||{notEnabled:!!r.error.notEnabled, msg:r.error.message}); continue; }
+      if (r?.error){ const L=j.kind==='sol'?'Solana':j.kind==='montra'?'Elysium':j.kind==='etchy'?'Etchy':EVM_CHAINS[j.c].label; (skipped[L]=skipped[L]||{notEnabled:!!r.error.notEnabled, msg:r.error.message}); continue; }
       if (r.partial) partial=true;
       if (r.deepFailed) checks.push(`<span class="chk warn">⚠ ${j.kind==='sol'?'Solana':EVM_CHAINS[j.c].label}: second pass didn't finish, so creator drops and older history not included</span>`);
       payouts=payouts.concat(r.payouts); suspects=suspects.concat(r.suspects||[]);
@@ -2629,6 +2658,9 @@ async function run(){
         for (const x of r.waiting||[]) montraWait.push(x);
         const nc=new Set(r.payouts.map(p=>p.coin)).size;
         checks.push(`<span class="chk ok">✓ Elysium · Montra ${nc?`· paid by ${nc} coin${nc>1?'s':''}`:'· no holder rewards'}</span>`);
+      } else if (j.kind==='etchy'){
+        const nc=new Set(r.payouts.map(p=>p.coin)).size;
+        if (nc) checks.push(`<span class="chk ok">✓ Solana · Etchy · paid by ${nc} coin${nc>1?'s':''}</span>`);
       } else {
         unclaimed.push(...(r.unclaimed||[]));
         txTotal+=r.transfers; const L=EVM_CHAINS[j.c].label, e=evmAcc[L]||(evmAcc[L]={incoming:0,trades:0,bridge:0,rewards:0,direct:0,spam:0,review:0,tok:0,grew:0,partial:false});
@@ -2705,7 +2737,7 @@ async function run(){
       g.raw+=p.raw; g.count+=(p.n||1); g.last=Math.max(g.last,p.t||0);
       g.proofs.push({sig:p.sig, t:p.t, link:p.link, d:rawToNum(p.raw,p.dec)});
       if ((p.platform==='pump.fun'||p.platform==='Scribe'||(p.platform==='Creator rewards'&&p.chain==='solana')) && p.coin) g.coins.add(mPump[p.coin]?.sym || short(p.coin));
-      if (p.chain!=='solana' && p.coin) g.coins.add(p.coinSym || short(p.coin));
+      if ((p.chain!=='solana' || p.platform==='Etchy') && p.coin) g.coins.add(p.coinSym || short(p.coin));
     }
     const rows = Object.values(groups).map(g=>{
       const m = meta[g.asset]||{};
