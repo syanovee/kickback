@@ -1026,13 +1026,8 @@ function montraHolds(w, rows){
 async function scanMontra(w){
   const j = await fetchJson('/api/montra/'+w.toLowerCase());
   if (!j || j.error) throw new Error(j?.error||'Montra is not answering right now');
-  const payouts=[], waiting=[];
-  for (const r of j.rows||[]){
-    const asset=r.quote, sym=r.qsym||'?';
-    MONTRA_META[asset] = {price:r.usd, sym, src:'Montra', icon:MAJOR_ICON[sym.toUpperCase()]};
-    payouts.push({chain:'elysium', platform:'Montra', asset, sym, raw:BigInt(r.raw), dec:r.dec, t:0, sig:'montra:'+r.token, link:'https://montramarkets.xyz/', coin:r.token, coinSym:r.sym, n:Math.max(1,(r.pushes||0)+(r.claims||0))});
-    if (r.unclaimed) waiting.push({asset, sym, raw:BigInt(r.unclaimed), dec:r.dec, coinSym:r.sym});
-  }
+  for (const r of j.rows||[]){ const asset=r.quote, sym=r.qsym||'?'; MONTRA_META[asset] = {price:r.usd, sym, src:'Montra', icon:MAJOR_ICON[sym.toUpperCase()]}; }
+  const {payouts, waiting} = KBPayout.normalizeMontra(j);
   montraHolds(w, j.rows||[]);
   return {payouts, suspects:[], transfers:0, chain:'elysium', waiting};
 }
@@ -1043,11 +1038,9 @@ async function scanMontra(w){
 async function scanEtchy(w){
   const j = await fetchJson('/api/etchy/'+w);
   if (!j || j.error) throw new Error(j?.error||'Etchy is not answering right now');
-  const payouts=[];
-  for (const c of j.coins||[]) for (const [t,u,n,sig] of c.hours||[])
-    payouts.push({chain:'solana', platform:'Etchy', asset:c.quote, raw:BigInt(u), dec:c.qdec, t, sig, link:'https://solscan.io/tx/'+sig, coin:c.mint, coinSym:c.sym, n});
-  ETCHY_COINS=j.coins||[]; ETCHY_HELD=Array.isArray(j.held)?new Set(j.held):null; HOLD_LIST=null;
-  return {payouts, suspects:[], transfers:0, chain:'solana'};
+  const r = KBPayout.normalizeEtchy(j);
+  ETCHY_COINS=r.coins; ETCHY_HELD=Array.isArray(j.held)?new Set(j.held):null; HOLD_LIST=null;
+  return {payouts:r.payouts, suspects:[], transfers:0, chain:'solana'};
 }
 // Etchy hold receipts: from the first payout to the last (or now, while the coin is still held), priced like the rest of this check
 function etchyHolds(){ const out=[], now=Date.now()/1000;
