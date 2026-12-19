@@ -8,7 +8,7 @@ Kickback is a free tool that shows a wallet every holder reward it received, eac
 - **New reward platforms.** A launchpad or protocol that pays holders and isn't recognized yet. Include a few real payout transactions and how they can be told apart from ordinary transfers.
 - **Speed.** Scans of wallets with 10k+ transactions. Show the before and after time on the same wallet.
 - **Security.** Ways to abuse the api, burn provider credits, forge share cards or results, or make the site load something it shouldn't.
-- **Tests** for payout detection, built from real transactions.
+- **Tests** for payout detection, built from real transactions. `solCompact` exists in both `public/app.js` and `functions/_lib/compact.js`; if you change one copy, change the other the same way and run `node tools/check-compact.mjs` to prove they still match.
 
 ## Out of scope
 
