@@ -2,7 +2,7 @@
 
 // --- api session: paid api routes need a short-lived signed session (x-kb-s header), opened once per visit ---
 const NATIVE_FETCH = window.fetch.bind(window);
-const KB_PAID = /^\/api\/((helius|solscan|relay|price|soltx|solmem|run|partner)$|(alchemy|fomo|bs|stonk)\/)/;
+const KB_PAID = /^\/api\/((helius|solscan|relay|price|soltx|solmem|run|partner)$|(alchemy|fomo|bs|stonk|montra)\/)/;
 const TS_KEY = '0x4AAAAAAF2PDw_7Fq4NjfFK';   // Cloudflare Turnstile (public site key): proves a person opened the session
 const TS = { tok:'', at:0, wait:[], id:null, diag:{} };
 const tsLog = (k,v) => { TS.diag[k]=v; if (/kickback-test\.pages\.dev$/.test(location.hostname)) try{ console.log('[turnstile]', k, v); }catch(e){} };

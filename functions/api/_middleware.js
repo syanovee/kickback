@@ -4,7 +4,7 @@ import { readSession } from '../_lib/sec.js';
 const HOSTS = /^(getkickback\.fun|www\.getkickback\.fun|([a-z0-9-]+\.)?kickback-(rewards|test)\.pages\.dev|localhost(:\d+)?|127\.0\.0\.1(:\d+)?)$/;
 const host = u => { try { return new URL(u).host; } catch { return ''; } };
 // routes that spend a provider key: they need a session (x-kb-s header from POST /api/session), and each call is charged to it
-const PAID = /^\/api\/((helius|solscan|relay|price|soltx|solmem|run|partner)$|(alchemy|fomo|bs|stonk)\/)/;
+const PAID = /^\/api\/((helius|solscan|relay|price|soltx|solmem|run|partner)$|(alchemy|fomo|bs|stonk|montra)\/)/;
 const json = (o, s, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', ...h } });
 export async function onRequest(ctx) {
   const { request, next, env } = ctx;
