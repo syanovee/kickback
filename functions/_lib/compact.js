@@ -1,6 +1,8 @@
 const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 export function solCompact(tx, W){
-  const msg = tx.transaction.message, keys = msg.accountKeys, kp = keys.map(k=>k.pubkey), sg = keys.filter(k=>k.signer).map(k=>k.pubkey);
+  const msg = tx.transaction.message, keys = msg.accountKeys, sg = keys.filter(k=>k.signer).map(k=>k.pubkey);
+  /* balance arrays index static keys, then ALT-loaded writable, then readonly: resolve all of them */
+  const kp = [...keys.map(k=>k.pubkey), ...(tx.meta.loadedAddresses?.writable||[]), ...(tx.meta.loadedAddresses?.readonly||[])];
   const c = {s:tx.transaction.signatures[0], sl:tx.slot||0, t:tx.blockTime||0};
   if (tx.meta.err){ c.err=1; return c; }
   const d = {};
