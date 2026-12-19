@@ -10,8 +10,10 @@ export async function onRequestGet(ctx) {
   if (hit) return hit;
   const over = await charge(ctx, 1); if (over) return over;
   const r = await fetch('https://api.fomoscan.sh/v2/user/wallet/' + w, { headers: { Authorization: 'Bearer ' + env.FOMOSCAN_KEY } });
+  // only an answer we keep ourselves (a hit, or a real 404) may be cached by browsers for a day:
+  // an upstream 429/500 with a public day-long header would stay stuck in shared caches long after it recovers
   const res = new Response(await r.text(), { status: r.ok ? 200 : r.status,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' } });
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': r.ok || r.status === 404 ? 'public, max-age=86400' : 'no-store' } });
   if (r.ok || r.status === 404) waitUntil(cache.put(key, res.clone()));
   return res;
 }
