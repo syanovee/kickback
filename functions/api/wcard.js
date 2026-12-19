@@ -22,7 +22,17 @@ export async function onRequestGet({ request, env }) {
   const { T } = tables(request);
   const row = await env.DB.prepare(`SELECT img FROM ${T} WHERE w = ?1`).bind(norm(w)).first().catch(() => null);
   if (!row?.img) return new Response('not found', { status: 404 });
-  return new Response(new Uint8Array(row.img), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' } });
+  const img = new Uint8Array(row.img);
+  // A same-session refresh replaces the picture under the same URL (the
+  // version in preview links is the first-set time, kept for the 30-minute
+  // rule below), so a day-long max-age would keep serving the old card.
+  // Revalidate against a hash of the bytes instead: unchanged previews
+  // answer 304, a refreshed one is picked up right away.
+  const digest = await crypto.subtle.digest('SHA-256', img);
+  const etag = '"' + [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('') + '"';
+  const headers = { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=0, must-revalidate', ETag: etag };
+  if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers });
+  return new Response(img, { headers });
 }
 export async function onRequestPost(ctx) {
   const { request, env } = ctx;
